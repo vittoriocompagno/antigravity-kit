@@ -10,6 +10,7 @@ LAUNCHD_PLIST="${LAUNCHD_DIR}/${LAUNCHD_LABEL}.plist"
 GEMINI_CONFIG="${HOME}/.gemini/config"
 HOOKS_FILE="${GEMINI_CONFIG}/hooks.json"
 RULES_FILE="${GEMINI_CONFIG}/GEMINI.md"
+LEGACY_RULES_FILE="${HOME}/.gemini/GEMINI.md"
 T3_USERDATA="${HOME}/.t3/userdata"
 OS_NAME="$(uname -s)"
 
@@ -62,6 +63,51 @@ run() {
   fi
 }
 
+detect_agy_bin() {
+  if [ -n "${AGY_BIN:-}" ]; then
+    if [ -x "$AGY_BIN" ]; then
+      printf '%s\n' "$AGY_BIN"
+      return 0
+    fi
+    return 1
+  fi
+  if command -v agy >/dev/null 2>&1; then
+    command -v agy
+    return 0
+  fi
+  if [ -x "${HOME}/.local/bin/agy" ]; then
+    printf '%s\n' "${HOME}/.local/bin/agy"
+    return 0
+  fi
+  return 1
+}
+
+detect_app_data_dir() {
+  local gemini_dir="${AGY_GEMINI_DIR:-${HOME}/.gemini}"
+  if [ -n "${AGY_APP_DATA_DIR:-}" ]; then
+    printf '%s\n' "${gemini_dir}/${AGY_APP_DATA_DIR}"
+    return 0
+  fi
+  local cand
+  for cand in antigravity-cli antigravity antigravity-ide; do
+    if [ -f "${gemini_dir}/${cand}/conversation_summaries.db" ]; then
+      printf '%s\n' "${gemini_dir}/${cand}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+resolve_rules_file() {
+  if [ -e "$RULES_FILE" ] || [ -L "$RULES_FILE" ]; then
+    printf '%s\n' "$RULES_FILE"
+  elif [ -e "$LEGACY_RULES_FILE" ] || [ -L "$LEGACY_RULES_FILE" ]; then
+    printf '%s\n' "$LEGACY_RULES_FILE"
+  else
+    printf '%s\n' "$RULES_FILE"
+  fi
+}
+
 if [ "$STATUS" -eq 1 ]; then
   echo "antigravity-kit status (${OS_NAME})"
   echo ""
@@ -93,12 +139,30 @@ PY
     echo "  [--] hooks.json not found"
   fi
 
+  EFFECTIVE_RULES_FILE="$(resolve_rules_file)"
   echo ""
-  echo "Rules (${RULES_FILE}):"
-  if [ -f "$RULES_FILE" ] && grep -q "## Work Efficiently" "$RULES_FILE"; then
+  echo "Rules (${EFFECTIVE_RULES_FILE}):"
+  if [ -f "$EFFECTIVE_RULES_FILE" ] && grep -Eiq '(##[[:space:]]+Work Efficiently|Every turn re-sends the whole conversation)' "$EFFECTIVE_RULES_FILE"; then
     echo "  [ok] Work Efficiently present"
   else
     echo "  [--] Work Efficiently not found"
+  fi
+
+  echo ""
+  echo "Standalone runtime:"
+  if AGY_FOUND="$(detect_agy_bin 2>/dev/null)"; then
+    echo "  [ok] agy CLI: ${AGY_FOUND}"
+  else
+    echo "  [--] agy CLI: not found (standalone scheduler skipped)"
+  fi
+  if DATA_DIR_FOUND="$(detect_app_data_dir 2>/dev/null)"; then
+    if [ -f "${DATA_DIR_FOUND}/conversation_summaries.db" ]; then
+      echo "  [ok] data dir: ${DATA_DIR_FOUND} (conversation_summaries.db found)"
+    else
+      echo "  [--] data dir: ${DATA_DIR_FOUND} (conversation_summaries.db not found)"
+    fi
+  else
+    echo "  [--] data dir: no conversation_summaries.db under ${AGY_GEMINI_DIR:-${HOME}/.gemini}/{antigravity-cli,antigravity,antigravity-ide}"
   fi
 
   echo ""
@@ -301,19 +365,21 @@ PY
 fi
 
 if [ "$NO_RULES" -eq 0 ]; then
-  run mkdir -p "$GEMINI_CONFIG"
+  EFFECTIVE_RULES_FILE="$(resolve_rules_file)"
+  run mkdir -p "$(dirname "$EFFECTIVE_RULES_FILE")"
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "[dry-run] ensure Work Efficiently rule is present in ${RULES_FILE}"
+    echo "[dry-run] ensure Work Efficiently rule is present in ${EFFECTIVE_RULES_FILE}"
   else
-    python3 - "$RULES_FILE" "${REPO_DIR}/examples/GEMINI.md" <<'PY'
-import pathlib, sys
+    python3 - "$EFFECTIVE_RULES_FILE" "${REPO_DIR}/examples/GEMINI.md" <<'PY'
+import pathlib, re, sys
 
 rules_path = pathlib.Path(sys.argv[1])
 snippet = pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").strip()
+marker_re = re.compile(r"(##\s+Work Efficiently|Every turn re-sends the whole conversation)", re.IGNORECASE)
 
 if rules_path.exists():
     existing = rules_path.read_text(encoding="utf-8")
-    if "## Work Efficiently" in existing:
+    if marker_re.search(existing):
         print(f"kept {rules_path} (Work Efficiently already present)")
     else:
         sep = "\n\n" if existing.strip() else ""
@@ -328,7 +394,9 @@ PY
 fi
 
 if [ "$NO_SCHEDULER" -eq 0 ]; then
-  if [ "$OS_NAME" = "Darwin" ]; then
+  if [ "$WITH_T3" -eq 0 ] && ! detect_agy_bin >/dev/null 2>&1; then
+    echo "[skip] agy CLI not found; skipping standalone idle-compact scheduler (install agy CLI or use --with-t3, then re-run ./install.sh)"
+  elif [ "$OS_NAME" = "Darwin" ]; then
     run mkdir -p "$LAUNCHD_DIR" "${HOME}/Library/Logs"
     if [ "$DRY_RUN" -eq 1 ]; then
       echo "[dry-run] render and load launchd agent ${LAUNCHD_PLIST} (with_t3=${WITH_T3})"

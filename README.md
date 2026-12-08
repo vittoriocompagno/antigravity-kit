@@ -15,6 +15,7 @@ Measured on real daily Antigravity sessions (Gemini 4 Neon / Hydrogen):
 - **Baseline overhead:** a fresh Antigravity thread already starts around 16k-26k tokens (system prompt, tool declarations, rules, skills). Compacting under ~100k burns output tokens and drops fresh working memory for almost no gain.
 - **150k idle / 15 min:** catches growing threads before Gemini's 200k long-context cost jump while staying out of your way during active back-and-forth.
 - **400k immediate (end-of-turn):** once a live thread crosses 400k, every multi-tool turn carries massive input weight and quality starts sliding. A lightweight `Stop` hook (~95 ms) schedules a 3-second delayed `/compact` right after the turn finishes; if you already typed your next prompt, it skips cleanly.
+- **Subagent cache hygiene (`nesting_depth = 0`):** background compaction only targets top-level conversations (`nesting_depth = 0`). Avoid waking a high-context (`>150k` tokens) subagent with `send_message` after the ~5-minute prompt-cache TTL expires—spawn a fresh subagent with only the incremental diff or scoped file list instead.
 - **Optional local shell shrink:** on verbose command output (`journalctl`, test runners, build logs), local `caveman-engine` compression measured `11,275 -> 1,036` tokens (`-91%`) with byte-exact recovery via `caveman_retrieve('ccr_...')` and zero OAuth proxy.
 
 ## What is included
@@ -22,20 +23,20 @@ Measured on real daily Antigravity sessions (Gemini 4 Neon / Hydrogen):
 ### Core (works with any Antigravity setup, standalone or T3 Code)
 
 1. **Dual-threshold idle and high-context compaction**
-   - **Standalone (`bin/agy-idle-compact`):** reads Antigravity's native store (`~/.gemini/<app_data_dir>/conversation_summaries.db`, `brain/<id>/.system_generated/logs/transcript.jsonl`, `annotations/<id>.pbtxt`) and triggers a native `SYSTEM CHECKPOINT` via `agy acp --stdio` (`initialize` -> `session/load` -> `session/prompt "/compact"`).
+   - **Standalone (`bin/agy-idle-compact`):** reads Antigravity's native store (`~/.gemini/<app_data_dir>/conversation_summaries.db`, auto-detecting `antigravity-cli`, `antigravity`, and `antigravity-ide` when `AGY_APP_DATA_DIR` is unset) and triggers a native `SYSTEM CHECKPOINT` via `agy acp --stdio` (`initialize` -> `session/load` -> `session/prompt "/compact"`).
    - **T3 Code (`bin/t3-antigravity-idle-compact`):** auto-selected when `~/.t3/userdata/` exists; reads `statev2.sqlite` (respecting `settledAt`, `snoozedUntil`, and active subagents) and sends `/compact` via `t3 thread send`.
-   - Scheduled every 2 minutes via `systemd` user timer on Linux or `launchd` LaunchAgent on macOS, plus the 3-second `Stop` hook for `>= 400k` turns.
+   - Scheduled every 2 minutes via `systemd` user timer on Linux or `launchd` LaunchAgent on macOS (skipped cleanly in standalone mode when the `agy` CLI executable is absent, e.g. Desktop-only macOS installs), plus the 3-second `Stop` hook for `>= 400k` turns.
 
 2. **Deterministic guardrails for `full-access` (`bin/agy-hook pre-tool`)**
    Enforced in code before `run_command` executes:
-   - `deny`: `rm -rf` on critical paths (`/`, `~`, `/etc`, `/usr`, `/var`), direct printing of `.env` / SSH keys / OAuth token files (`.env.example` / `.sample` / `.template` remain allowed).
-   - `force_ask`: `git push --force` / `-f`, direct `git push` to `main`/`master`, `git reset --hard`, `git clean -f`, `rm -rf` outside current workspace/`/tmp`/scratch, `docker system/volume prune`, SQL `DROP`/`TRUNCATE`.
+   - `deny`: `rm -rf` on critical paths (`/`, `~`, `/etc`, `/usr`, `/var`), `.git` directories, and workspace/temp roots themselves (`.`, `/tmp`, `$PWD`, `$TMPDIR`), even behind wrappers (`sudo`, `env`, `command`, `nohup`, `/bin/rm`, subshells), plus direct printing of `.env` / private SSH keys / OAuth token files (`.pub` public keys and `.env.example` / `.sample` / `.template` remain allowed).
+   - `force_ask`: `git push --force` / `-f`, direct `git push` whose target refspec resolves to `main`/`master` (without false positives on feature branches like `feat/fix-main-ui`), `git reset --hard`, `git clean -f`, `rm -rf` outside current workspace/`/tmp`/`$TMPDIR`/scratch, `docker system/volume prune`, SQL `DROP`/`TRUNCATE`.
 
 3. **Git repo bootstrap on `SessionStart` (`bin/agy-hook session-start`)**
    Inside a git repository, injects a compact (~10-15 line) system message with branch, dirty files, last 5 commits, detected stack, and optionally a matching markdown note from `AGY_HOOK_NOTES_DIR`. Silent (`{}`) outside git repositories.
 
 4. **Turn-batching rule (`examples/GEMINI.md`)**
-   Appends a short `## Work Efficiently` rule to `~/.gemini/config/GEMINI.md` (idempotent, never overwrites existing rules). Because every turn re-sends the whole conversation, batching parallel searches/reads/edits and chaining shell commands reduces round-trips and quota burn.
+   Appends a short `## Work Efficiently` rule to `~/.gemini/config/GEMINI.md` (or reuses an existing `~/.gemini/GEMINI.md` including symlinks; idempotent, never overwrites existing rules). Because every turn re-sends the whole conversation, batching parallel searches/reads/edits and chaining shell commands reduces round-trips and quota burn.
 
 5. **Optional local shell output compression (`bin/agy-hook pre-tool` + `run-shrink`)**
    **100% optional** (becomes a clean no-op when `caveman-engine` is absent). When `caveman-engine` is installed, uses Antigravity's `PreToolUse` `overwrite` on `run_command` to wrap bulky, finite, non-interactive commands (`git log/diff/status`, `go test`, `pytest`, `npm/pnpm/bun`, `rg`, `find`, `docker logs`, `journalctl`, etc.) through `caveman-engine compress --type terminal`:
@@ -92,7 +93,7 @@ All knobs are plain environment variables (override in your `systemd` service, `
 | `AGY_COMPACT_MIN_IDLE_SEC` | `900` | Standalone: minimum idle seconds before idle compaction |
 | `AGY_COMPACT_MAX_IDLE_SEC` | `3600` | Standalone: ignore conversations idle longer than this (`0` disables) |
 | `AGY_COMPACT_IMMEDIATE_TOKENS` | `400000` | Standalone: end-of-turn immediate compaction threshold (`0` disables) |
-| `AGY_APP_DATA_DIR` | `antigravity-cli` | Standalone store dir under `~/.gemini/` (`antigravity-cli`, `antigravity`, `antigravity-ide`) |
+| `AGY_APP_DATA_DIR` | *(auto-detect)* | Standalone store dir under `~/.gemini/` (auto-detects `antigravity-cli`, `antigravity`, `antigravity-ide`) |
 | `IDLE_COMPACT_MIN_TOKENS` | `150000` | T3: token threshold for idle compaction |
 | `IDLE_COMPACT_MIN_IDLE_SEC` | `900` | T3: minimum idle seconds before idle compaction |
 | `IDLE_COMPACT_IMMEDIATE_TOKENS` | `400000` | T3: end-of-turn immediate compaction threshold (`0` disables) |

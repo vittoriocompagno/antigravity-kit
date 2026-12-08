@@ -33,7 +33,18 @@ from pathlib import Path
 
 HOME = Path.home()
 DEFAULT_GEMINI_DIR = Path(os.environ.get("AGY_GEMINI_DIR", HOME / ".gemini"))
+APP_DATA_DIR_CANDIDATES = ("antigravity-cli", "antigravity", "antigravity-ide")
 DEFAULT_APP_DATA_DIR = os.environ.get("AGY_APP_DATA_DIR", "antigravity-cli")
+
+
+def resolve_app_data_dir(gemini_dir: Path, explicit: str | None = None) -> str:
+    """Return explicit app data dir, or auto-detect the first populated Antigravity store."""
+    if explicit:
+        return explicit
+    for candidate in APP_DATA_DIR_CANDIDATES:
+        if (gemini_dir / candidate / "conversation_summaries.db").is_file():
+            return candidate
+    return "antigravity-cli"
 STATE_DIR = Path(
     os.environ.get("XDG_STATE_HOME", HOME / ".local/state")
 ) / "agy-idle-compact"
@@ -465,7 +476,11 @@ def main() -> int:
     parser.add_argument("--conversation", help="Target a specific conversation ID (bypasses idle time window)")
     parser.add_argument("--stop-hook", action="store_true", help="Run as Antigravity Stop hook")
     parser.add_argument("--gemini-dir", type=Path, default=DEFAULT_GEMINI_DIR)
-    parser.add_argument("--app-data-dir", default=DEFAULT_APP_DATA_DIR)
+    parser.add_argument(
+        "--app-data-dir",
+        default=None,
+        help="Store subdir under ~/.gemini/ (auto-detects antigravity-cli, antigravity, antigravity-ide when unset)",
+    )
     parser.add_argument("--min-tokens", type=int, default=DEFAULT_MIN_TOKENS)
     parser.add_argument("--immediate-tokens", type=int, default=DEFAULT_IMMEDIATE_TOKENS)
     parser.add_argument("--min-idle", type=int, default=DEFAULT_MIN_IDLE_SEC)
@@ -473,14 +488,20 @@ def main() -> int:
     args = parser.parse_args()
 
     gemini_dir = args.gemini_dir.expanduser()
+    explicit_app_data_dir = args.app_data_dir or os.environ.get("AGY_APP_DATA_DIR", "").strip() or None
+    app_data_dir = resolve_app_data_dir(gemini_dir, explicit_app_data_dir)
     if args.stop_hook:
-        return handle_stop_hook(args.immediate_tokens, gemini_dir, args.app_data_dir)
+        return handle_stop_hook(args.immediate_tokens, gemini_dir, app_data_dir)
 
-    app_root = gemini_dir / args.app_data_dir
+    app_root = gemini_dir / app_data_dir
     summary_db = app_root / "conversation_summaries.db"
     if not summary_db.exists():
         if args.verbose:
-            log(f"summary db not found: {summary_db}")
+            if explicit_app_data_dir:
+                log(f"summary db not found: {summary_db}")
+            else:
+                tried = ", ".join(str(gemini_dir / c / "conversation_summaries.db") for c in APP_DATA_DIR_CANDIDATES)
+                log(f"summary db not found (checked {tried})")
         return 0
 
     STATE_DIR.mkdir(parents=True, exist_ok=True)
@@ -545,7 +566,7 @@ def main() -> int:
                 f"compacting {cid} ({cand['title']!r}): "
                 f"{cand['usedTokens']:,} tok, idle {cand['idleSec']/60:.1f}m"
             )
-            ok, detail = run_acp_compact(cid, cand["cwd"], gemini_dir, args.app_data_dir)
+            ok, detail = run_acp_compact(cid, cand["cwd"], gemini_dir, app_data_dir)
             post_info = inspect_transcript(cand["transcriptPath"])
             verified = ok and post_info["alreadyCompacted"]
 

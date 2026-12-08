@@ -17,6 +17,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 
 HOME = pathlib.Path.home()
 SELF_BIN = str(pathlib.Path(__file__).resolve())
@@ -84,26 +85,26 @@ INTERACTIVE_FLAG_RE = re.compile(
     r"(^|\s)-(f|it|ti|w)\b|--follow\b|--watch\b|--interactive\b|--tail\b"
 )
 
-SECRET_READ_CMD_RE = re.compile(
-    r"(?:^|[;&|]\s*)(?:cat|head|tail|less|more|nl|bat|sed|awk|strings)\b"
-)
+SECRET_READ_CMDS = {"cat", "head", "tail", "less", "more", "nl", "bat", "sed", "awk", "strings"}
 SECRET_PATH_RE = re.compile(
     r"(?:^|[\s/\"'=])("
-    r"\.env(?:\.(?:local|prod|production|staging|dev|development))?(?=[\s\"';|&]|$)"
+    r"\.env(?:\.(?!(?:example|sample|template|schema)(?:[\s\"';|&]|$))[^\s\"';|&/]+)?(?=[\s\"';|&]|$)"
     r"|\.modal\.toml"
     r"|antigravity-oauth-token"
     r"|oauth_creds\.json"
-    r"|id_(?:ed25519|rsa)(?=[\s\"';|&]|$)"
+    r"|id_(?:ed25519|rsa|ecdsa|dsa)(?:[_-][^\s\"';|&/.]+)?(?=[\s\"';|&]|$)"
     r")",
     re.IGNORECASE,
 )
-SAFE_ENV_EXAMPLE_RE = re.compile(r"\.env\.(?:example|sample|template|schema)\b", re.IGNORECASE)
+
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*")
+SUDO_VALUE_FLAGS = {"-u", "-g", "-C", "-D", "-h", "-p", "-r", "-t", "-T", "-U"}
+ENV_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+GIT_GLOBAL_VALUE_FLAGS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"}
+GIT_PUSH_VALUE_FLAGS = {"-o", "--push-option", "--receive-pack", "--exec", "--repo"}
 
 GIT_FORCE_PUSH_RE = re.compile(
     r"\bgit\b[^;&|]*\bpush\b[^;&|]*(?:--force(?:-with-lease)?\b|\s-f\b|\s\+[^\s]+)"
-)
-GIT_PUSH_MAIN_RE = re.compile(
-    r"\bgit\b[^;&|]*\bpush\b[^;&|]*\b(?:main|master)\b"
 )
 GIT_DESTRUCTIVE_RE = re.compile(
     r"\bgit\b[^;&|]*(?:\breset\s+--hard\b|\bclean\s+-[a-zA-Z]*f)"
@@ -123,31 +124,142 @@ CATASTROPHIC_RM_TARGETS = {
 }
 
 
-def check_rm_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
-    """Inspect `rm` invocations with recursive + force flags."""
-    if not re.search(r"(?:^|[;&|]\s*)rm\b", cmd):
-        return None
-    segments = re.split(r"[;&|]+", cmd)
-    safe_roots = [
-        pathlib.Path("/tmp").resolve(),
-        (HOME / ".t3" / "scratch").resolve(),
-        (HOME / "scratch").resolve(),
-    ]
-    if cwd:
-        try:
-            safe_roots.append(pathlib.Path(cwd).resolve())
-        except OSError:
-            pass
+def _strip_command_wrappers(parts: list[str]) -> list[str]:
+    """Strip leading env assignments and wrapper commands (sudo/env/command/nohup)."""
+    while parts:
+        if ENV_ASSIGN_RE.match(parts[0]):
+            parts = parts[1:]
+            continue
+        base = os.path.basename(parts[0])
+        if base == "sudo":
+            i = 1
+            while i < len(parts):
+                t = parts[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in SUDO_VALUE_FLAGS and "=" not in t:
+                    i += 2
+                    continue
+                if t.startswith("-") and len(t) > 1:
+                    i += 1
+                    continue
+                break
+            parts = parts[i:]
+            continue
+        if base == "env":
+            i = 1
+            while i < len(parts):
+                t = parts[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t in ENV_VALUE_FLAGS and "=" not in t:
+                    i += 2
+                    continue
+                if t.startswith("-") and len(t) > 1:
+                    i += 1
+                    continue
+                break
+            parts = parts[i:]
+            continue
+        if base == "command":
+            i = 1
+            query_only = False
+            while i < len(parts):
+                t = parts[i]
+                if t == "--":
+                    i += 1
+                    break
+                if t.startswith("-") and len(t) > 1:
+                    if "v" in t[1:] or "V" in t[1:]:
+                        query_only = True
+                    i += 1
+                    continue
+                break
+            if query_only:
+                return []
+            parts = parts[i:]
+            continue
+        if base == "nohup":
+            i = 1
+            if i < len(parts) and parts[i] == "--":
+                i += 1
+            parts = parts[i:]
+            continue
+        break
+    return parts
 
-    for seg in segments:
-        seg = seg.strip()
-        if not seg.startswith("rm ") and seg != "rm":
+
+def _iter_command_segments(cmd: str) -> list[tuple[str, list[str]]]:
+    """Split a shell command into segments and yield (raw_segment, stripped_tokens)."""
+    out: list[tuple[str, list[str]]] = []
+    for raw_seg in re.split(r"[;&|\n]+", cmd):
+        seg = raw_seg.strip()
+        while seg and seg[0] in "({":
+            seg = seg[1:].lstrip()
+        while seg and (
+            (seg[-1] == ")" and seg.count(")") > seg.count("("))
+            or (seg[-1] == "}" and seg.count("}") > seg.count("{"))
+        ):
+            seg = seg[:-1].rstrip()
+        if not seg:
             continue
         try:
             parts = shlex.split(seg)
         except ValueError:
             parts = seg.split()
-        if not parts or parts[0] != "rm":
+        stripped = _strip_command_wrappers(parts)
+        if stripped:
+            out.append((seg, stripped))
+    return out
+
+
+def _expand_rm_target(raw_t: str, cwd: str) -> str:
+    t = raw_t
+    if cwd:
+        t = re.sub(r"\$\{PWD\}|\$PWD(?![A-Za-z0-9_])", lambda _: cwd, t)
+    return os.path.expandvars(os.path.expanduser(t))
+
+
+def check_rm_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
+    """Inspect `rm` invocations with recursive + force flags."""
+    if "rm" not in cmd:
+        return None
+
+    safe_roots: list[pathlib.Path] = [
+        pathlib.Path("/tmp").resolve(),
+        pathlib.Path(tempfile.gettempdir()).resolve(),
+        (HOME / ".t3" / "scratch").resolve(),
+        (HOME / "scratch").resolve(),
+    ]
+    tmpdir_env = os.environ.get("TMPDIR", "").strip()
+    if tmpdir_env:
+        try:
+            p = pathlib.Path(tmpdir_env).resolve()
+            if p not in safe_roots:
+                safe_roots.append(p)
+        except OSError:
+            pass
+
+    cwd_path: pathlib.Path | None = None
+    if cwd:
+        try:
+            cwd_path = pathlib.Path(cwd).resolve()
+            if cwd_path not in safe_roots:
+                safe_roots.append(cwd_path)
+        except OSError:
+            cwd_path = None
+
+    critical_resolved: set[pathlib.Path] = set()
+    for crit in ("/", str(HOME), "/home", "/etc", "/usr", "/var", "/boot", "/root"):
+        try:
+            critical_resolved.add(pathlib.Path(crit).resolve())
+        except OSError:
+            pass
+
+    for _, parts in _iter_command_segments(cmd):
+        if os.path.basename(parts[0]) != "rm":
             continue
         has_r = has_f = False
         targets = []
@@ -171,24 +283,112 @@ def check_rm_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
                 targets.append(p)
         if not (has_r and has_f):
             continue
+
         for raw_t in targets:
             norm = raw_t.rstrip("/") or "/"
             if raw_t in CATASTROPHIC_RM_TARGETS or norm in CATASTROPHIC_RM_TARGETS:
                 return ("deny", f"Blocked by guardrail: rm -rf on critical path ({raw_t})")
-            if raw_t.startswith("~") or raw_t.startswith("/") or raw_t.startswith("$"):
-                expanded = os.path.expandvars(os.path.expanduser(raw_t))
+
+            expanded = _expand_rm_target(raw_t, cwd)
+            if expanded.startswith("$"):
+                return ("force_ask", f"rm -rf on unexpanded variable path ({raw_t}): explicit confirmation required")
+
+            exp_parts = pathlib.Path(expanded).parts
+            if ".git" in exp_parts:
+                return ("deny", f"Blocked by guardrail: rm -rf on .git directory ({raw_t})")
+
+            if norm in (".", "./") or exp_parts == ():
+                return ("deny", f"Blocked by guardrail: rm -rf on workspace root ({raw_t})")
+
+            resolved: pathlib.Path | None = None
+            if os.path.isabs(expanded):
                 try:
                     resolved = pathlib.Path(expanded).resolve()
                 except OSError:
                     return ("force_ask", f"rm -rf on external path ({raw_t}): explicit confirmation required")
-                if not any(
-                    resolved == root or str(resolved).startswith(str(root) + os.sep)
+            elif cwd_path is not None:
+                try:
+                    resolved = (cwd_path / expanded).resolve()
+                except OSError:
+                    resolved = None
+
+            if resolved is not None:
+                if resolved in critical_resolved:
+                    return ("deny", f"Blocked by guardrail: rm -rf on critical path ({raw_t})")
+                if resolved in safe_roots:
+                    return ("deny", f"Blocked by guardrail: rm -rf on workspace/temp root itself ({raw_t})")
+                if ".git" in resolved.parts and (cwd_path is None or ".git" not in cwd_path.parts):
+                    return ("deny", f"Blocked by guardrail: rm -rf on .git directory ({raw_t})")
+
+            if os.path.isabs(expanded) or raw_t.startswith(("~", "/", "$")):
+                if resolved is None or not any(
+                    resolved.is_relative_to(root) and resolved != root
                     for root in safe_roots
                 ):
                     return ("force_ask", f"rm -rf outside cwd/scratch/tmp ({raw_t}): explicit confirmation required")
-            elif ".." in pathlib.Path(raw_t).parts:
+            elif ".." in exp_parts:
                 return ("force_ask", f"rm -rf with parent traversal ({raw_t}): explicit confirmation required")
     return None
+
+
+def check_git_push_main(cmd: str) -> bool:
+    """Return True only when a `git push` targets main or master in its destination refspec."""
+    if "git" not in cmd or "push" not in cmd:
+        return False
+    for _, parts in _iter_command_segments(cmd):
+        if os.path.basename(parts[0]) != "git":
+            continue
+        i = 1
+        while i < len(parts):
+            t = parts[i]
+            if t in GIT_GLOBAL_VALUE_FLAGS and "=" not in t:
+                i += 2
+                continue
+            if t.startswith("-"):
+                i += 1
+                continue
+            break
+        if i >= len(parts) or parts[i] != "push":
+            continue
+
+        i += 1
+        end_opts = False
+        has_repo_flag = False
+        positionals: list[str] = []
+        while i < len(parts):
+            t = parts[i]
+            if not end_opts and t == "--":
+                end_opts = True
+                i += 1
+                continue
+            if not end_opts and t.startswith("-"):
+                if t == "--repo" or t.startswith("--repo="):
+                    has_repo_flag = True
+                if t in GIT_PUSH_VALUE_FLAGS and "=" not in t:
+                    i += 2
+                else:
+                    i += 1
+                continue
+            positionals.append(t)
+            i += 1
+
+        refspecs = positionals if has_repo_flag else positionals[1:]
+        for refspec in refspecs:
+            target = refspec.split(":", 1)[1] if ":" in refspec else refspec
+            target = target.lstrip("+")
+            if target.startswith("refs/heads/"):
+                target = target[len("refs/heads/"):]
+            if target in {"main", "master"}:
+                return True
+    return False
+
+
+def check_secret_read_guardrail(cmd: str) -> bool:
+    """Block reading private keys or .env files while allowing .pub keys and .env examples."""
+    for seg, parts in _iter_command_segments(cmd):
+        if os.path.basename(parts[0]) in SECRET_READ_CMDS and SECRET_PATH_RE.search(seg):
+            return True
+    return False
 
 
 def check_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
@@ -197,7 +397,7 @@ def check_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
     if rm_hit:
         return rm_hit
 
-    if SECRET_READ_CMD_RE.search(cmd) and SECRET_PATH_RE.search(cmd) and not SAFE_ENV_EXAMPLE_RE.search(cmd):
+    if check_secret_read_guardrail(cmd):
         return (
             "deny",
             "Blocked by guardrail: do not print secret or .env files to stdout (inspect key names only or use a secret manager)",
@@ -206,7 +406,7 @@ def check_guardrail(cmd: str, cwd: str) -> tuple[str, str] | None:
     if GIT_FORCE_PUSH_RE.search(cmd):
         return ("force_ask", "git push with --force/-f requires explicit confirmation")
 
-    if GIT_PUSH_MAIN_RE.search(cmd):
+    if check_git_push_main(cmd):
         return ("force_ask", "Direct git push to main/master requires explicit confirmation")
 
     if GIT_DESTRUCTIVE_RE.search(cmd):
