@@ -8,10 +8,10 @@ automatic compaction.
 
 This script monitors active, non-archived, non-settled, top-level T3 threads on
 the `antigravity` driver:
-  - >= IDLE_COMPACT_MIN_TOKENS (default 150k) after IDLE_COMPACT_MIN_IDLE_SEC
-    (default 15 min) of inactivity -> triggers official `/compact`.
-  - >= IDLE_COMPACT_IMMEDIATE_TOKENS (default 400k) -> triggers `/compact` as
-    soon as the turn becomes idle, without waiting 15 min.
+  - >= IDLE_COMPACT_MIN_TOKENS (default 80k) after IDLE_COMPACT_MIN_IDLE_SEC
+    (default 5 min) of inactivity -> triggers official `/compact`.
+  - >= IDLE_COMPACT_IMMEDIATE_TOKENS (default 175k) -> triggers `/compact` as
+    soon as the turn becomes idle, without waiting 5 min.
 
 In `--stop-hook` mode (called from Antigravity's `Stop` hook), it maps the
 hook's `conversationId` to the T3 thread via `statev2.sqlite` and, if context
@@ -45,9 +45,9 @@ T3_BIN = os.environ.get("T3_BIN") or str(HOME / ".local/bin/t3")
 if not Path(T3_BIN).exists():
     T3_BIN = shutil.which("t3") or "t3"
 
-DEFAULT_MIN_TOKENS = int(os.environ.get("IDLE_COMPACT_MIN_TOKENS", "150000"))
-DEFAULT_IMMEDIATE_TOKENS = int(os.environ.get("IDLE_COMPACT_IMMEDIATE_TOKENS", "400000"))
-DEFAULT_MIN_IDLE_SEC = int(os.environ.get("IDLE_COMPACT_MIN_IDLE_SEC", "900"))   # 15 min
+DEFAULT_MIN_TOKENS = int(os.environ.get("IDLE_COMPACT_MIN_TOKENS", "80000"))
+DEFAULT_IMMEDIATE_TOKENS = int(os.environ.get("IDLE_COMPACT_IMMEDIATE_TOKENS", "175000"))
+DEFAULT_MIN_IDLE_SEC = int(os.environ.get("IDLE_COMPACT_MIN_IDLE_SEC", "300"))   # 5 min
 DEFAULT_MAX_IDLE_SEC = int(os.environ.get("IDLE_COMPACT_MAX_IDLE_SEC", "0"))     # 0 = disabled
 COMPACT_TIMEOUT_SEC = int(os.environ.get("IDLE_COMPACT_TIMEOUT_SEC", "240"))
 

@@ -15,6 +15,6 @@ Then:
 - Run the repo test suite first (`python3 -m unittest discover -s tests -t .`).
 - Run `./install.sh` (it auto-selects standalone `agy-idle-compact` vs T3 Code `t3-antigravity-idle-compact`, configures systemd on Linux or launchd on macOS, installs `agy-hook`, and appends `Work Efficiently` to `~/.gemini/config/GEMINI.md` if missing; pass `--standalone`, `--no-scheduler`, or `--no-rules` if appropriate).
 - If T3 Code is present, verify `t3-antigravity-sync-instances` linked `~/.gemini/config/` into every T3 Antigravity provider instance without overwriting custom files.
-- Ask me if I want to customize token thresholds (defaults: 150k idle / 15m, 400k immediate), `AGY_APP_DATA_DIR` (standalone: `antigravity-cli`, `antigravity`, or `antigravity-ide`), or `AGY_HOOK_NOTES_DIR`.
+- Ask me if I want to customize token thresholds (defaults: 80k idle / 5m, 175k immediate), `AGY_APP_DATA_DIR` (standalone: `antigravity-cli`, `antigravity`, or `antigravity-ide`), or `AGY_HOOK_NOTES_DIR`.
 - Verify everything with `./install.sh --status` and run `--dry-run --verbose` on the installed compaction script, then report concisely what was configured and verified.
 ```

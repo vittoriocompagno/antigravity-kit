@@ -10,9 +10,9 @@ Triggers a real native SYSTEM CHECKPOINT compaction via `agy acp --stdio`
 (`initialize` -> `session/load` -> `session/prompt "/compact"`).
 
 Defaults (override via env or CLI flags):
-  - AGY_COMPACT_MIN_TOKENS=150000       (idle compaction threshold)
-  - AGY_COMPACT_IMMEDIATE_TOKENS=400000 (end-of-turn compaction threshold)
-  - AGY_COMPACT_MIN_IDLE_SEC=900        (15 min)
+  - AGY_COMPACT_MIN_TOKENS=80000        (idle compaction threshold)
+  - AGY_COMPACT_IMMEDIATE_TOKENS=175000 (end-of-turn compaction threshold)
+  - AGY_COMPACT_MIN_IDLE_SEC=300        (5 min)
   - AGY_COMPACT_MAX_IDLE_SEC=3600       (60 min cap so old CLI sessions are skipped; 0 disables)
 """
 
@@ -42,9 +42,9 @@ LOCK_FILE = STATE_DIR / "lock"
 
 AGY_BIN = os.environ.get("AGY_BIN") or shutil.which("agy") or str(HOME / ".local/bin/agy")
 
-DEFAULT_MIN_TOKENS = int(os.environ.get("AGY_COMPACT_MIN_TOKENS", "150000"))
-DEFAULT_IMMEDIATE_TOKENS = int(os.environ.get("AGY_COMPACT_IMMEDIATE_TOKENS", "400000"))
-DEFAULT_MIN_IDLE_SEC = int(os.environ.get("AGY_COMPACT_MIN_IDLE_SEC", "900"))
+DEFAULT_MIN_TOKENS = int(os.environ.get("AGY_COMPACT_MIN_TOKENS", "80000"))
+DEFAULT_IMMEDIATE_TOKENS = int(os.environ.get("AGY_COMPACT_IMMEDIATE_TOKENS", "175000"))
+DEFAULT_MIN_IDLE_SEC = int(os.environ.get("AGY_COMPACT_MIN_IDLE_SEC", "300"))
 DEFAULT_MAX_IDLE_SEC = int(os.environ.get("AGY_COMPACT_MAX_IDLE_SEC", "3600"))
 COMPACT_TIMEOUT_SEC = int(os.environ.get("AGY_COMPACT_TIMEOUT_SEC", "240"))
 

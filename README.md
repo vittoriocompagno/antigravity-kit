@@ -12,9 +12,9 @@ Zero external dependencies (Python 3 stdlib + bash), zero HTTP proxies touching 
 
 Measured on real daily Antigravity sessions (Gemini 4 Neon / Hydrogen):
 
-- **Baseline overhead:** a fresh Antigravity thread already starts around 16k-26k tokens (system prompt, tool declarations, rules, skills). Compacting under ~100k burns output tokens and drops fresh working memory for almost no gain.
-- **150k idle / 15 min:** catches growing threads before Gemini's 200k long-context cost jump while staying out of your way during active back-and-forth.
-- **400k immediate (end-of-turn):** once a live thread crosses 400k, every multi-tool turn carries massive input weight and quality starts sliding. A lightweight `Stop` hook (~95 ms) schedules a 3-second delayed `/compact` right after the turn finishes; if you already typed your next prompt, it skips cleanly.
+- **Baseline overhead:** a fresh Antigravity thread already starts around 16k-26k tokens (system prompt, tool declarations, rules, skills). Compacting under ~80k burns output tokens and drops fresh working memory for almost no gain.
+- **80k idle / 5 min:** compacts paused threads early while keeping active back-and-forth untouched.
+- **175k immediate (end-of-turn):** triggers compaction *before* Gemini's 200k long-context pricing cliff (where input and cache tokens double in cost), so neither the follow-up turn nor `/compact` itself lands in the 2x tier. A lightweight `Stop` hook (~95 ms) schedules a 3-second delayed `/compact` right after the turn finishes; if you already typed your next prompt, it skips cleanly.
 - **Optional local shell shrink:** on verbose command output (`journalctl`, test runners, build logs), local `caveman-engine` compression measured `11,275 -> 1,036` tokens (`-91%`) with byte-exact recovery via `caveman_retrieve('ccr_...')` and zero OAuth proxy.
 
 ## What is included
@@ -24,7 +24,7 @@ Measured on real daily Antigravity sessions (Gemini 4 Neon / Hydrogen):
 1. **Dual-threshold idle and high-context compaction**
    - **Standalone (`bin/agy-idle-compact`):** reads Antigravity's native store (`~/.gemini/<app_data_dir>/conversation_summaries.db`, `brain/<id>/.system_generated/logs/transcript.jsonl`, `annotations/<id>.pbtxt`) and triggers a native `SYSTEM CHECKPOINT` via `agy acp --stdio` (`initialize` -> `session/load` -> `session/prompt "/compact"`).
    - **T3 Code (`bin/t3-antigravity-idle-compact`):** auto-selected when `~/.t3/userdata/` exists; reads `statev2.sqlite` (respecting `settledAt`, `snoozedUntil`, and active subagents) and sends `/compact` via `t3 thread send`.
-   - Scheduled every 2 minutes via `systemd` user timer on Linux or `launchd` LaunchAgent on macOS, plus the 3-second `Stop` hook for `>= 400k` turns.
+   - Scheduled every 2 minutes via `systemd` user timer on Linux or `launchd` LaunchAgent on macOS, plus the 3-second `Stop` hook for `>= 175k` turns.
 
 2. **Deterministic guardrails for `full-access` (`bin/agy-hook pre-tool`)**
    Enforced in code before `run_command` executes:
@@ -88,14 +88,14 @@ All knobs are plain environment variables (override in your `systemd` service, `
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `AGY_COMPACT_MIN_TOKENS` | `150000` | Standalone: token threshold for idle compaction |
-| `AGY_COMPACT_MIN_IDLE_SEC` | `900` | Standalone: minimum idle seconds before idle compaction |
+| `AGY_COMPACT_MIN_TOKENS` | `80000` | Standalone: token threshold for idle compaction |
+| `AGY_COMPACT_MIN_IDLE_SEC` | `300` | Standalone: minimum idle seconds before idle compaction |
 | `AGY_COMPACT_MAX_IDLE_SEC` | `3600` | Standalone: ignore conversations idle longer than this (`0` disables) |
-| `AGY_COMPACT_IMMEDIATE_TOKENS` | `400000` | Standalone: end-of-turn immediate compaction threshold (`0` disables) |
+| `AGY_COMPACT_IMMEDIATE_TOKENS` | `175000` | Standalone: end-of-turn immediate compaction threshold (`0` disables) |
 | `AGY_APP_DATA_DIR` | `antigravity-cli` | Standalone store dir under `~/.gemini/` (`antigravity-cli`, `antigravity`, `antigravity-ide`) |
-| `IDLE_COMPACT_MIN_TOKENS` | `150000` | T3: token threshold for idle compaction |
-| `IDLE_COMPACT_MIN_IDLE_SEC` | `900` | T3: minimum idle seconds before idle compaction |
-| `IDLE_COMPACT_IMMEDIATE_TOKENS` | `400000` | T3: end-of-turn immediate compaction threshold (`0` disables) |
+| `IDLE_COMPACT_MIN_TOKENS` | `80000` | T3: token threshold for idle compaction |
+| `IDLE_COMPACT_MIN_IDLE_SEC` | `300` | T3: minimum idle seconds before idle compaction |
+| `IDLE_COMPACT_IMMEDIATE_TOKENS` | `175000` | T3: end-of-turn immediate compaction threshold (`0` disables) |
 | `IDLE_COMPACT_MAX_IDLE_SEC` | `0` | T3: optional upper idle cap (`0` = rely on settled/archived) |
 | `AGY_HOOK_SHRINK_BIN` | `~/.caveman/bin/caveman-engine` | Optional `caveman-engine` binary (compression skipped if absent) |
 | `AGY_HOOK_SHRINK_MIN_BYTES` | `2500` | Skip compression for outputs smaller than this |

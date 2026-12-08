@@ -341,16 +341,16 @@ tmpl = pathlib.Path(tmpl_path).read_text(encoding="utf-8")
 if with_t3 == "1":
     exec_path = f"{bin_dir}/t3-antigravity-idle-compact"
     envs = [
-        ("IDLE_COMPACT_MIN_TOKENS", "150000"),
-        ("IDLE_COMPACT_IMMEDIATE_TOKENS", "400000"),
-        ("IDLE_COMPACT_MIN_IDLE_SEC", "900"),
+        ("IDLE_COMPACT_MIN_TOKENS", "80000"),
+        ("IDLE_COMPACT_IMMEDIATE_TOKENS", "175000"),
+        ("IDLE_COMPACT_MIN_IDLE_SEC", "300"),
     ]
 else:
     exec_path = f"{bin_dir}/agy-idle-compact"
     envs = [
-        ("AGY_COMPACT_MIN_TOKENS", "150000"),
-        ("AGY_COMPACT_IMMEDIATE_TOKENS", "400000"),
-        ("AGY_COMPACT_MIN_IDLE_SEC", "900"),
+        ("AGY_COMPACT_MIN_TOKENS", "80000"),
+        ("AGY_COMPACT_IMMEDIATE_TOKENS", "175000"),
+        ("AGY_COMPACT_MIN_IDLE_SEC", "300"),
         ("AGY_COMPACT_MAX_IDLE_SEC", "3600"),
     ]
 
